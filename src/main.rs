@@ -47,6 +47,15 @@ async fn handle_csp_report(
         return StatusCode::UNSUPPORTED_MEDIA_TYPE;
     }
 
+    // Validate input size before deserializing untrusted data. The router's
+    // `DefaultBodyLimit` layer already enforces this, but the handler checks
+    // it too so it never parses an oversized body, whatever layers wrap it.
+    // `serde_json` also caps nesting depth (128 levels), which bounds
+    // recursion when the report is parsed into a `Value`.
+    if body.len() > MAX_BODY_SIZE {
+        return StatusCode::PAYLOAD_TOO_LARGE;
+    }
+
     let http_request = build_http_request_log(&peer_addr, &method, &uri, &headers, body.len());
     let trace = extract_trace(&headers);
 
@@ -435,6 +444,26 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn handler_rejects_oversized_body_without_body_limit_layer() {
+        // Call the handler directly, bypassing `DefaultBodyLimit`, to verify
+        // it validates the size itself before deserializing.
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/csp-report".parse().unwrap());
+        let large_body = Bytes::from(vec![b' '; MAX_BODY_SIZE + 1]);
+
+        let status = handle_csp_report(
+            ConnectInfo(fake_peer()),
+            Method::POST,
+            "/csp-report".parse().unwrap(),
+            headers,
+            large_body,
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
